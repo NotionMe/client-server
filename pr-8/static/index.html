@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HLS Media Pipeline — демонстраційний плеєр</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #263041;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3fb950;
+      --accent-dim: #238636;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(1200px 600px at 20% -10%, #14304a 0%, var(--bg) 60%);
+      color: var(--text);
+      font: 15px/1.55 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: flex;
+      justify-content: center;
+      padding: 32px 20px 48px;
+    }
+    main { width: 100%; max-width: 900px; }
+    h1 { margin: 0 0 4px; font-size: 24px; letter-spacing: -0.01em; }
+    .sub { margin: 0 0 22px; color: var(--muted); font-size: 14px; }
+    code {
+      background: #1f2733;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px 6px;
+      font: 13px/1.4 "JetBrains Mono", ui-monospace, monospace;
+      color: #9ecbff;
+    }
+    .player {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+    }
+    video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 12px 14px;
+      border-top: 1px solid var(--border);
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: #1c2532;
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .chip b { color: var(--text); font-weight: 600; }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.live { background: var(--accent); box-shadow: 0 0 0 4px rgba(63, 185, 80, 0.15); }
+    .dot.error { background: #f85149; }
+    h2 { margin: 26px 0 10px; font-size: 15px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+    pre {
+      margin: 0;
+      padding: 14px 16px;
+      min-height: 148px;
+      max-height: 260px;
+      overflow: auto;
+      background: #0b0f15;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      font: 12.5px/1.65 "JetBrains Mono", ui-monospace, monospace;
+      color: #b7c2d0;
+      white-space: pre-wrap;
+    }
+    .seg { color: var(--accent); }
+    .warn { color: #d29922; }
+    .err { color: #f85149; }
+    footer { margin-top: 18px; color: var(--muted); font-size: 12.5px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>HLS Media Pipeline</h1>
+  <p class="sub">Go-сервер роздає адаптивний потік за протоколом HTTP Live Streaming: <code id="src-label">/hls/playlist.m3u8</code></p>
+
+  <div class="player">
+    <video id="video" controls autoplay muted playsinline></video>
+    <div class="bar">
+      <span class="chip"><span id="state-dot" class="dot"></span><span id="state">підключення…</span></span>
+      <span class="chip">Роздільна здатність: <b id="resolution">—</b></span>
+      <span class="chip">Сегментів завантажено: <b id="segments">0</b></span>
+      <span class="chip">Рушій: <b id="engine">—</b></span>
+    </div>
+  </div>
+
+  <h2>Мережевий журнал</h2>
+  <pre id="log"></pre>
+
+  <footer>Відкрийте DevTools → Network, щоб побачити послідовне довантаження <code>.ts</code> сегментів.</footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<script>
+  const MANIFEST = '/hls/playlist.m3u8';
+  const video = document.getElementById('video');
+  const logBox = document.getElementById('log');
+  const stateEl = document.getElementById('state');
+  const stateDot = document.getElementById('state-dot');
+  const resEl = document.getElementById('resolution');
+  const segEl = document.getElementById('segments');
+  const engineEl = document.getElementById('engine');
+
+  let segments = 0;
+
+  function log(message, cls) {
+    const time = new Date().toLocaleTimeString('uk-UA', { hour12: false });
+    const line = document.createElement('div');
+    line.className = cls || '';
+    line.textContent = '[' + time + '] ' + message;
+    logBox.appendChild(line);
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  function setState(text, cls) {
+    stateEl.textContent = text;
+    stateDot.className = 'dot ' + (cls || '');
+  }
+
+  function updateResolution() {
+    resEl.textContent = video.videoWidth
+      ? video.videoWidth + '×' + video.videoHeight
+      : '—';
+  }
+
+  video.addEventListener('loadedmetadata', updateResolution);
+  video.addEventListener('playing', () => setState('відтворення', 'live'));
+  video.addEventListener('waiting', () => setState('буферизація…'));
+  video.addEventListener('error', () => setState('помилка відтворення', 'error'));
+
+  if (window.Hls && Hls.isSupported()) {
+    engineEl.textContent = 'hls.js';
+    const hls = new Hls({ lowLatencyMode: false, enableWorker: true });
+    hls.loadSource(MANIFEST);
+    hls.attachMedia(video);
+
+    hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
+      const levels = data.levels.map(l => l.height ? l.height + 'p' : 'основний').join(', ');
+      log('Маніфест розібрано: рівні ' + levels);
+      video.play().catch(() => setState('натисніть Play', ''));
+    });
+
+    hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+      segments += 1;
+      segEl.textContent = segments;
+      const bytes = Math.round((data.frag.stats.loaded || 0) / 1024);
+      log('Сегмент ' + data.frag.sn + ': ' + data.frag.relurl + ' (' + bytes + ' KiB)', 'seg');
+    });
+
+    hls.on(Hls.Events.ERROR, (_, data) => {
+      log('hls.js: ' + data.type + ' / ' + data.details, 'err');
+      if (data.fatal) {
+        setState('помилка: ' + data.details, 'error');
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      }
+    });
+  } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+    engineEl.textContent = 'native HLS';
+    video.src = MANIFEST;
+    video.addEventListener('timeupdate', () => { updateResolution(); });
+    log('Використовується вбудована підтримка HLS браузера.');
+  } else {
+    engineEl.textContent = 'не підтримується';
+    setState('HLS не підтримується цим браузером', 'error');
+    log('Браузер не підтримує ні hls.js (MSE), ні нативний HLS.', 'err');
+  }
+</script>
+</body>
+</html>
